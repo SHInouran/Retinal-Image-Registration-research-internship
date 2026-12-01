@@ -274,6 +274,35 @@ class TestBuilder(unittest.TestCase):
         with self.assertRaises(SystemExit):
             BL.merge_gate_overrides(WORK / "does_not_exist.json")
 
+    def test_fov_frame_mode_anchors_on_the_fov_circle(self):
+        im, mm = BL.preprocess_image(WORK / "raw" / "src_P1_E1_S01_1.png", working_size=(512, 512))
+        disc_frame = BL._make_canonical_frame(im, mm)
+        self.assertNotEqual(disc_frame["disc_method"], "fov_anchor")
+
+        old = BL.FRAME_MODE
+        try:
+            BL.FRAME_MODE = "fov"
+            frame = BL._make_canonical_frame(im, mm)
+        finally:
+            BL.FRAME_MODE = old
+
+        valid = mm > 0
+        ys, xs = np.nonzero(valid)
+        fov_r = max(xs.max() - xs.min(), ys.max() - ys.min()) / 2.0
+        self.assertEqual(frame["disc_method"], "fov_anchor")
+        self.assertAlmostEqual(float(frame["center"][0]), float(xs.mean()), places=6)
+        self.assertAlmostEqual(float(frame["center"][1]), float(ys.mean()), places=6)
+        self.assertAlmostEqual(float(frame["scale"]), 0.28 * fov_r, places=6)
+        self.assertFalse(frame["flip"])
+        # the same eye at a different visit must get the same anchor (FOV, not disc)
+        im2, mm2 = BL.preprocess_image(WORK / "raw" / "src_P1_E1_S02_1.png", working_size=(512, 512))
+        try:
+            BL.FRAME_MODE = "fov"
+            frame2 = BL._make_canonical_frame(im2, mm2)
+        finally:
+            BL.FRAME_MODE = old
+        self.assertAlmostEqual(float(frame2["scale"]), float(frame["scale"]), delta=1.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

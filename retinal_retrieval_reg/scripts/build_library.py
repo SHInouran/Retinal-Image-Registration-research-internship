@@ -116,6 +116,10 @@ def _record_library_rejection(image_m: object, image_f: object, reason: str, det
 # infant images (the same eye received both OD and OS labels in the first library).
 # Keep the canonical flip OFF until laterality comes from trustworthy metadata.
 USE_FLIP = False
+# Canonical frame anchor: "disc" (historical: detected optic disc) or "fov"
+# (field-of-view circle, see process.fov_canonical_frame).  On cohorts where the
+# disc detector is unreliable the FOV frame is far more consistent.
+FRAME_MODE = "disc"
 CACHE_VERSION = "v1"
 RETINAREG_CACHE_DIR = DEFAULT_DATA_DIR / ".retinareg_cache"
 COPH100_PAIR_LOG = DEFAULT_DATA_DIR / "coph100_pair_log.jsonl"
@@ -260,10 +264,13 @@ def _make_canonical_frame(image: np.ndarray, mask: np.ndarray, eye: object = Non
                           use_flip: bool | None = None) -> dict[str, object]:
     """canonical_frame() with the laterality flip switched off unless requested."""
     try:
-        from .process import canonical_frame
+        from .process import canonical_frame, fov_canonical_frame
     except ImportError:
-        from process import canonical_frame
-    frame = canonical_frame(image, mask, eye=eye)
+        from process import canonical_frame, fov_canonical_frame
+    if FRAME_MODE == "fov":
+        frame = fov_canonical_frame(image, mask, eye=eye)
+    else:
+        frame = canonical_frame(image, mask, eye=eye)
     if not (USE_FLIP if use_flip is None else use_flip):
         frame["flip"] = False
     return frame
@@ -1708,6 +1715,7 @@ def _make_pair_library_entry(image_m, image_f, patient, image_id_m, image_id_f,
         "eye_id": metadata.get("eye_id"), "session_m": sess_m, "session_f": sess_f,
         "session_gap": abs(int(sess_f) - int(sess_m)) if sess_m is not None and sess_f is not None else None,
         "calibration": bool(calibration), "use_flip": flip_enabled,
+        "frame_mode": FRAME_MODE,
         "gate_failures": [], "stage": "start",
         "cache_hit_forward": None, "cache_hit_reverse": None,
     }
@@ -2185,6 +2193,7 @@ def build_library_from_coph100(*, library_json=DEFAULT_DATA_DIR/"coph100_tps_lib
         "status_counts": dict(stats), "reasons": dict(reasons),
         "gates": gates, "calibration": bool(calibration), "max_session_gap": max_session_gap,
         "quality_threshold": quality_threshold, "use_flip": USE_FLIP if use_flip is None else bool(use_flip),
+        "frame_mode": FRAME_MODE,
     }
     path.with_name(path.stem + "_summary.json").write_text(json.dumps(_json_safe(summary), indent=2), encoding="utf-8")
     LOGGER.info("COph100 library: %d entries from %d patients (%d pairs attempted). Status: %s. Reasons: %s",
@@ -2554,6 +2563,10 @@ def _main() -> None:
     parser.add_argument("--tre-max-rel", type=float, help="max-TRE limit relative to disc scale")
     parser.add_argument("--disc-min-confidence", type=float)
     parser.add_argument("--no-disc-gate", action="store_true")
+    parser.add_argument("--frame-mode", choices=("disc", "fov"), default="disc",
+                        help="canonical frame anchor: 'disc' = detected optic disc (historical), "
+                             "'fov' = field-of-view circle (use when the disc detector is unreliable; "
+                             "the disc gate is then not applied)")
     parser.add_argument("--quality-threshold", type=float, default=0.35)
     parser.add_argument("--no-cache", action="store_true", help="do not read/write the RetinaRegNet cache")
     parser.add_argument("--cache-dir", type=Path)
@@ -2566,6 +2579,8 @@ def _main() -> None:
     parser.add_argument("--use-flip", action="store_true",
                         help="enable the (unreliable) laterality flip of the canonical frame")
     args = parser.parse_args()
+    global FRAME_MODE
+    FRAME_MODE = args.frame_mode
     if args.source == "coph100":
         def _limit(value):
             return None if value is not None and math.isinf(value) else value
@@ -2578,8 +2593,10 @@ def _main() -> None:
         gate_overrides = {k: _limit(v) for k, v in overrides.items() if v is not None}
         if args.gates_json:
             gate_overrides = merge_gate_overrides(args.gates_json, gate_overrides)
-        if args.no_disc_gate:
+        if args.no_disc_gate or FRAME_MODE == "fov":
             gate_overrides["disc_gate"] = False
+        if FRAME_MODE == "fov":
+            gate_overrides["disc_min_confidence"] = 0.0
         try:
             build_library_from_coph100(
                 library_json=args.library_output, max_pairs=args.limit, max_attempts=args.max_attempts,
