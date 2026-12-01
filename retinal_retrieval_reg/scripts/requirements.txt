@@ -1,0 +1,9 @@
+numpy
+scipy
+scikit-image
+opencv-python
+SimpleITK
+matplotlib
+scikit-learn
+umap-learn
+datasets
